@@ -16,6 +16,7 @@ import com.szu.fandazi.entity.User;
 import com.szu.fandazi.entity.UserPartyRecord;
 import com.szu.fandazi.entity.UserProfile;
 import com.szu.fandazi.mapper.CanteenMapper;
+import com.szu.fandazi.mapper.PartyListMapper;
 import com.szu.fandazi.mapper.PartyMapper;
 import com.szu.fandazi.mapper.UserMapper;
 import com.szu.fandazi.mapper.UserPartyRecordMapper;
@@ -26,6 +27,7 @@ import com.szu.fandazi.query.ValidatedQuery;
 import com.szu.fandazi.service.PartyQueryService;
 import lombok.RequiredArgsConstructor;
 import org.springframework.beans.BeanUtils;
+import org.springframework.beans.factory.annotation.Value;
 import org.springframework.http.HttpStatus;
 import org.springframework.stereotype.Service;
 
@@ -69,6 +71,17 @@ public class PartyQueryServiceImpl implements PartyQueryService {
 	};
 
 	private final PartyMapper partyMapper;
+	private final PartyListMapper partyListMapper;
+
+	/**
+	 * 公共列表里"终态局"最多回溯多少天。
+	 *
+	 * 这是产品规则，不是技术参数：校园约饭没人会翻上周的饭局。
+	 * 定成配置项，便于和组长确认后调整，也便于将来数据量上来时改成更小的值。
+	 * 只作用于公共列表；"我发起的/我加入的"各自保留全部历史。
+	 */
+	@Value("${fandazi.party.list.terminal-window-days:7}")
+	private int terminalWindowDays = 7;
 	private final UserPartyRecordMapper userPartyRecordMapper;
 	private final UserMapper userMapper;
 	private final UserProfileMapper userProfileMapper;
@@ -78,24 +91,54 @@ public class PartyQueryServiceImpl implements PartyQueryService {
 	public PageData<PartySummaryVO> list(PartyQuery query) {
 		ValidatedQuery v = QueryValidator.validate(query, 20);
 
-		LambdaQueryWrapper<Party> wrapper = new LambdaQueryWrapper<>();
-		wrapper.eq(v.canteenId() != null, Party::getCanteenId, v.canteenId());
-		applyTimeFilter(wrapper, v.timeFilter());
+		LocalDateTime now = LocalDateTime.now(ZONE_SHANGHAI).withNano(0);
+		LocalDateTime since = now.minusDays(Math.max(1, terminalWindowDays));
+		LocalDateTime[] range = timeRange(v.timeFilter());
+		LocalDateTime mealFrom = range[0];
+		LocalDateTime mealTo = range[1];
+		Long canteenId = v.canteenId();
 
-		// 只查必要列，避免把整张表/画像文本拉进列表查询
-		wrapper.select(Party::getId, Party::getOwnerId, Party::getMealTime, Party::getCanteenId,
-				Party::getWindowName, Party::getMaxCount, Party::getCurrentCount, Party::getStatus);
+		// 口味筛选无法进索引（JSON 数组），只能退回"受限内存过滤"。
+		// 与旧实现的关键区别：候选集已经被 status / meal_time / 时间窗限定，不再是全表。
+		if (v.tasteTags() != null && !v.tasteTags().isEmpty()) {
+			List<Party> candidates = new ArrayList<>(partyListMapper.selectAllActive(
+					now, v.onlyRecruiting(), canteenId, mealFrom, mealTo));
+			if (!v.onlyRecruiting()) {
+				candidates.addAll(partyListMapper.selectAllTerminal(now, since, canteenId, mealFrom, mealTo));
+			}
+			Map<Long, UserProfile> profiles = loadProfiles(ownerIds(candidates));
+			List<Party> filtered = candidates.stream()
+					.filter(p -> matchesTags(profiles.get(p.getOwnerId()), v.tasteTags()))
+					.sorted(PARTY_ORDER)
+					.toList();
+			return PageData.of(v.page(), v.pageSize(), filtered.size(), enrichSummaries(slice(filtered, v)));
+		}
 
-		List<Party> all = partyMapper.selectList(wrapper);
-		Map<Long, UserProfile> profiles = loadProfiles(ownerIds(all));
-		List<Party> filtered = all.stream()
-				.filter(p -> !v.onlyRecruiting() || "RECRUITING".equals(effectiveStatus(p)))
-				.filter(p -> matchesTags(profiles.get(p.getOwnerId()), v.tasteTags()))
-				.sorted(PARTY_ORDER)
-				.toList();
+		// 常规路径：计数与分页全部在数据库执行，JVM 只拿到当前页
+		int activeTotal = partyListMapper.countActive(now, v.onlyRecruiting(), canteenId, mealFrom, mealTo);
+		int terminalTotal = v.onlyRecruiting() ? 0
+				: partyListMapper.countTerminal(now, since, canteenId, mealFrom, mealTo);
+		int total = activeTotal + terminalTotal;
 
-		List<Party> slice = slice(filtered, v);
-		return PageData.of(v.page(), v.pageSize(), filtered.size(), enrichSummaries(slice));
+		int pageSize = v.pageSize();
+		int offset = (v.page() - 1) * pageSize;
+		List<Party> page = new ArrayList<>(pageSize);
+		if (offset < activeTotal) {
+			// 本页落在活跃段内：先取活跃段，不够再从终态段头部补
+			int take = Math.min(pageSize, activeTotal - offset);
+			page.addAll(partyListMapper.pageActive(
+					now, v.onlyRecruiting(), canteenId, mealFrom, mealTo, take, offset));
+			int remain = pageSize - take;
+			if (remain > 0 && terminalTotal > 0) {
+				page.addAll(partyListMapper.pageTerminal(
+						now, since, canteenId, mealFrom, mealTo, remain, 0));
+			}
+		} else if (offset < total) {
+			// 本页完全落在终态段内：offset 要减掉活跃段的总数
+			page.addAll(partyListMapper.pageTerminal(
+					now, since, canteenId, mealFrom, mealTo, pageSize, offset - activeTotal));
+		}
+		return PageData.of(v.page(), v.pageSize(), total, enrichSummaries(page));
 	}
 
 	@Override
@@ -286,25 +329,22 @@ public class PartyQueryServiceImpl implements PartyQueryService {
 		return wanted.stream().anyMatch(actual::contains);
 	}
 
-	private void applyTimeFilter(LambdaQueryWrapper<Party> wrapper, String timeFilter) {
+	/**
+	 * 把 timeFilter 换算成 meal_time 的 [from, to) 边界，供 SQL 下推使用。
+	 * 不限时间段时返回 {null, null}，SQL 里对应的 <if> 会自动跳过。
+	 */
+	private LocalDateTime[] timeRange(String timeFilter) {
 		if (timeFilter == null) {
-			return;
+			return new LocalDateTime[]{null, null};
 		}
 		LocalDate today = LocalDate.now(ZONE_SHANGHAI);
-		switch (timeFilter) {
-			case "TODAY_LUNCH" -> wrapper
-					.ge(Party::getMealTime, today.atTime(11, 0))
-					.lt(Party::getMealTime, today.atTime(14, 0));
-			case "TODAY_DINNER" -> wrapper
-					.ge(Party::getMealTime, today.atTime(17, 0))
-					.lt(Party::getMealTime, today.atTime(20, 0));
-			case "TOMORROW" -> wrapper
-					.ge(Party::getMealTime, today.plusDays(1).atStartOfDay())
-					.lt(Party::getMealTime, today.plusDays(2).atStartOfDay());
-			default -> {
-				// 已在 QueryValidator 拦掉，不会走到这里
-			}
-		}
+		return switch (timeFilter) {
+			case "TODAY_LUNCH" -> new LocalDateTime[]{today.atTime(11, 0), today.atTime(14, 0)};
+			case "TODAY_DINNER" -> new LocalDateTime[]{today.atTime(17, 0), today.atTime(20, 0)};
+			case "TOMORROW" -> new LocalDateTime[]{today.plusDays(1).atStartOfDay(), today.plusDays(2).atStartOfDay()};
+			// 已在 QueryValidator 拦掉，不会走到这里
+			default -> new LocalDateTime[]{null, null};
+		};
 	}
 
 	/** status=1/2 但已过 mealTime 时即时派生 FINISHED；status=3 永远是 CANCELLED */
