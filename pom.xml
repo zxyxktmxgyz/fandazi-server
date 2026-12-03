@@ -69,6 +69,12 @@
 			<artifactId>spring-boot-starter-test</artifactId>
 			<scope>test</scope>
 		</dependency>
+		<!-- H2：蔡鑫查询侧集成测试内存库，不依赖本机 MySQL -->
+		<dependency>
+			<groupId>com.h2database</groupId>
+			<artifactId>h2</artifactId>
+			<scope>test</scope>
+		</dependency>
         <!-- MyBatis-Plus：操作数据库 -->
         <dependency>
             <groupId>com.baomidou</groupId>

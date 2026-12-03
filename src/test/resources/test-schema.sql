@@ -1,0 +1,61 @@
+-- 仅用于 H2 内存测试：按 v2.1.1 实体建模，去掉 MySQL 8 专有 CHECK/多值索引，不动团队数据库
+DROP TABLE IF EXISTS user_party_record;
+DROP TABLE IF EXISTS party;
+DROP TABLE IF EXISTS user_profile;
+DROP TABLE IF EXISTS canteen;
+DROP TABLE IF EXISTS user;
+
+CREATE TABLE user (
+  id BIGINT PRIMARY KEY AUTO_INCREMENT,
+  openid VARCHAR(64),
+  nickname VARCHAR(32) NOT NULL DEFAULT '',
+  avatar VARCHAR(255) DEFAULT '',
+  college VARCHAR(64) DEFAULT '',
+  grade VARCHAR(32) DEFAULT '',
+  campus_email VARCHAR(128),
+  verified INT DEFAULT 0,
+  status INT DEFAULT 1,
+  verify_status INT DEFAULT 1,
+  created_at DATETIME DEFAULT CURRENT_TIMESTAMP,
+  updated_at DATETIME DEFAULT CURRENT_TIMESTAMP
+);
+
+CREATE TABLE user_profile (
+  user_id BIGINT PRIMARY KEY,
+  credit_score INT DEFAULT 100,
+  violation_records VARCHAR(4000) DEFAULT '[]',
+  taste_tags VARCHAR(1000) DEFAULT '[]'
+);
+
+CREATE TABLE canteen (
+  id BIGINT PRIMARY KEY AUTO_INCREMENT,
+  name VARCHAR(32) NOT NULL,
+  location VARCHAR(128),
+  enabled INT DEFAULT 1
+);
+
+CREATE TABLE party (
+  id BIGINT PRIMARY KEY AUTO_INCREMENT,
+  owner_id BIGINT NOT NULL,
+  meal_time DATETIME NOT NULL,
+  canteen_id BIGINT NOT NULL,
+  window_name VARCHAR(32),
+  max_count TINYINT NOT NULL,
+  current_count TINYINT NOT NULL,
+  member_ids VARCHAR(1000) NOT NULL,
+  pay_type TINYINT NOT NULL,
+  remark VARCHAR(255) NOT NULL DEFAULT '',
+  status TINYINT NOT NULL DEFAULT 1,
+  cancelled_at DATETIME,
+  created_at DATETIME DEFAULT CURRENT_TIMESTAMP,
+  updated_at DATETIME DEFAULT CURRENT_TIMESTAMP
+);
+
+CREATE TABLE user_party_record (
+  id BIGINT PRIMARY KEY AUTO_INCREMENT,
+  user_id BIGINT NOT NULL,
+  party_id BIGINT NOT NULL,
+  joined_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
+  left_at DATETIME,
+  updated_at DATETIME DEFAULT CURRENT_TIMESTAMP
+);
