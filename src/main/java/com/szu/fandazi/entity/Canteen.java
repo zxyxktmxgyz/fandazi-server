@@ -16,5 +16,6 @@ public class Canteen {
 
 	private String location;
 
+	/** 1 启用 0 停用 */
 	private Integer enabled;
 }
