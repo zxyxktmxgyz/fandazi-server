@@ -3,12 +3,17 @@ package com.szu.fandazi.dto;
 import lombok.Data;
 
 /**
- * 加入饭局前要读的账户状态，只取三列。
+ * 加入饭局前要读的账户状态，只取需要的列。
  *
- * 为什么要单独一个类：
- * 1. entity/User 是张润琪按"旧库还没有 verify_status / status 列"写的，没有映射这两列；
- * 2. 新 ER 图里这两种状态是加入权限的唯一依据，必须精确读到；
- * 3. 只读三列，不做 SELECT *，避免以后字段变更影响这个高频校验。
+ * 为什么单独一个类，不在 entity/User 上加字段：
+ * 1. entity/User 是别人维护的，映射口径随公共层变；这条校验是高频路径，稳定优先；
+ * 2. 只读 6 列，不做 SELECT *，避免后续加字段影响这个高频校验。
+ *
+ * 三类判断（按本轮基线）：
+ *   账户异常  → 403 PERMISSION_DENIED
+ *   未认证    → 403 PERMISSION_DENIED
+ *   资料不全  → 403 PROFILE_INCOMPLETE
+ * 顺序按"账户优先"，与 PermissionService.blockedReason 的优先级一致。
  */
 @Data
 public class JoinUserState {
@@ -21,4 +26,13 @@ public class JoinUserState {
 
     /** user.status：1 正常 / 2 受限 / 0 封禁。只有 1 能加入 */
     private Integer accountStatus;
+
+    /** 昵称，资料完整性判断用 */
+    private String nickname;
+
+    /** 学院，资料完整性判断用 */
+    private String college;
+
+    /** 年级，资料完整性判断用 */
+    private String grade;
 }
