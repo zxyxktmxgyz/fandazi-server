@@ -25,7 +25,17 @@ public interface PartyMemberMapper {
      * 读加入资格：认证状态 + 账户状态。
      * 只读三列，走主键，一次索引查找。
      */
-    @Select("SELECT id, verify_status AS verifyStatus, status AS accountStatus "
+    /**
+     * 读加入资格：账户状态 + 认证状态 + 资料完整性。
+     *
+     * 只读 6 列、走主键，是整条链路最便宜的一次查询，
+     * 所以放在锁外最前面：不合法请求在这里就被挡掉，不会先占住 party 行锁再拒绝。
+     *
+     * 资料完整性（昵称/学院/年级非空）是当前契约新增的要求：
+     * 契约总说明第 8 条"首登资料强校验：未完善时不能发起/加入，返回 403 PROFILE_INCOMPLETE"。
+     */
+    @Select("SELECT id, verify_status AS verifyStatus, status AS accountStatus, "
+            + "       nickname, college, grade "
             + "FROM `user` WHERE id = #{userId}")
     JoinUserState selectJoinUserState(@Param("userId") Long userId);
 
@@ -38,7 +48,8 @@ public interface PartyMemberMapper {
      * 纯条件 UPDATE 失败后只知道自己失败了，还得再查一次才知道为什么，反而多一次往返。
      *
      * 锁的代价可控：一个饭局最多 6 个人，同一行的并发写窗口极短，
-     * 加上"同一用户对同一饭局限流 1 秒 1 次"，不会出现锁等待堆积。
+     * 真正的上限是同一饭局并发请求的串行化程度，而不是全局吞吐。
+     * （这里原先写"同一用户对同一饭局限流 1 秒 1 次"，但代码里没有实现限流，已删除该表述。）
      */
     @Select("SELECT * FROM party WHERE id = #{partyId} FOR UPDATE")
     Party selectPartyForUpdate(@Param("partyId") Long partyId);
